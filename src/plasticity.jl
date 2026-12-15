@@ -225,7 +225,7 @@ function section_response(sec::ShellSection, εm::SVector{3,Float64}, κ::SVecto
     Dmm = zero(SMatrix{3,3,Float64,9}); Dmb = zero(SMatrix{3,3,Float64,9}); Dbb = zero(SMatrix{3,3,Float64,9})
     @inbounds for k in eachindex(sec.z)
         z = sec.z[k]; w = sec.w[k]
-        σ, Cep, st = return_mapping(sec.mat, εm + z * κ, states[k])
+        σ, Cep, st = return_mapping(sec.mat, εm + z * κ, states[k])::Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9},LayerState}
         new_states[k] = st
         N += w * σ
         M += (w * z) * σ

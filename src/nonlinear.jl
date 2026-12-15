@@ -188,7 +188,8 @@ function quad_internal_force!(fe, ke, el::QuadShellElementData, sec::ShellSectio
                      uy + vx + ux * uy + vx * vy + wx * wy)
         κ = SVector(κx, κy, κxy)
 
-        N, M, Dmm, Dmb, Dbb = section_response(sec, εm, κ, view(el.states, :, q), view(el.pending, :, q))
+        # the assertion gives the loops below concrete types: without it every operation on N and M allocates
+        N, M, Dmm, Dmb, Dbb = section_response(sec, εm, κ, view(el.states, :, q), view(el.pending, :, q))::Tuple{SVector{3,Float64},SVector{3,Float64},SMatrix{3,3,Float64,9},SMatrix{3,3,Float64,9},SMatrix{3,3,Float64,9}}
 
         fill!(Bm, 0.0); fill!(Bb, 0.0)
         @inbounds for i in 1:6
