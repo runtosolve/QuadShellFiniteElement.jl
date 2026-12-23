@@ -100,7 +100,7 @@ end
     TS.assemble_internal!(K, f, model, zeros(ndofs(dh)))
     ip4 = TS.IP4(); ip6 = TS.IP6(); qr_m = QuadratureRule{RefQuadrilateral}(2); qr_b = QuadratureRule{RefQuadrilateral}(3)
     Klin = allocate_matrix(dh); TS.assemble_global_Ke!(Klin, dh, qr_m, qr_b, ip4, ip6, E, ν, t)
-    @test norm(f) == 0
+    @test norm(f) < 1e-10          # exact zero up to rounding, which differs between CPUs
     @test norm(K - Klin) / norm(Klin) < 1e-12      # tangent at zero = linear element (same Cs, drilling)
 
     # finite-difference check of the condensed element tangent in the elastic and plastic ranges on a
