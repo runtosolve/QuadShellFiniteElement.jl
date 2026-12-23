@@ -207,7 +207,7 @@ The thick cases include the Mindlin shear deformation (Euler–Bernoulli would g
 using Pkg; Pkg.test("QuadShellFiniteElement")
 ```
 
-`test/runtests.jl` checks the element matrices on a distorted, warped and tilted quadrilateral against two independent references: `test/reference/octave_q42/`, the matrices written by S. Ádány's unmodified MATLAB routines (`ct_4node_g2e.m`, `ke_uv_4n_condens_from_12to8dof_num.m`, `ke_wt_4n_condens_from_18to12dof_num.m`, `add_drill.m`, `rotate3d.m`) run in GNU Octave with `test/reference/make_reference.m`, and `test/adany_matlab_reference.jl`, a line-by-line Julia transcription of the same routines. Agreement is to round-off (relative difference of order 1e-15). The MATLAB comparisons use `drilling = :penalty`. The suite also verifies symmetry, six rigid body modes (with and without the drilling dofs for the Hughes–Brezzi form), a constant-strain membrane patch test and the torsion of folded strips described above; runs the SSRC 2025 benchmarks above; and solves simply supported and clamped rectangular plate buckling problems, including thickness independence and invariance to the plate's orientation in 3D. `test/benchmarks.jl` holds the mesh and solver drivers shared by the tests.
+`test/runtests.jl` checks the element matrices on a distorted, warped and tilted quadrilateral against two independent references: `test/reference/octave_q42/`, the matrices written by S. Ádány's unmodified MATLAB routines (`ct_4node_g2e.m`, `ke_uv_4n_condens_from_12to8dof_num.m`, `ke_wt_4n_condens_from_18to12dof_num.m`, `add_drill.m`, `rotate3d.m`) run in GNU Octave with `test/reference/make_reference.m`, and `test/adany_matlab_reference.jl`, a line-by-line Julia transcription of the same routines. Agreement is to round-off (relative difference of order 1e-15). The MATLAB comparisons use `drilling = :penalty`. The suite also verifies symmetry, six rigid body modes (with and without the drilling dofs for the Hughes–Brezzi form), a constant-strain membrane patch test and the torsion of folded strips described above; runs the SSRC 2025 benchmarks above; and solves simply supported and clamped rectangular plate buckling problems, including thickness independence and invariance to the plate's orientation in 3D. `test/benchmarks.jl` holds the mesh and solver drivers shared by the tests. `test/plasticity_tests.jl` covers the return mapping, the consistent tangents and the elastic-plastic strips; `test/corotational_tests.jl` checks the rotation maps, the polar alignment of the frame and its spin gradient against finite differences, that a finite rigid motion of a warped element gives no force and that a deformed element's force and tangent rotate with it, the consistency of the corotational tangent, the cantilever strip rolled into an arc and the elastica under a tip load, and that a cantilever solved in a rotated position gives the rotated answer.
 
 ---
 
@@ -235,9 +235,31 @@ QuadShellFiniteElement.jl (`src/plasticity.jl` and `src/solver.jl` are shared ve
   `assemble_global_Ke!`. The 4 + 2 interpolation is kept for all five displacement functions; the ten
   bubble amplitudes are element-internal variables condensed out of the element tangent and
   residual at every evaluation and updated from the stored linearization before the next one
-  (as in enhanced-assumed-strain elements), so the DofHandler is unchanged. The formulation is meant for moderate rotations (plate and
-  thin-walled member collapse); it is not a corotational large-rotation shell.
-- **Model and solver**: `PlasticShellModel(dh, section; Cs, drilling, drilling_gamma)` stores the
+  (as in enhanced-assumed-strain elements), so the DofHandler is unchanged. On its own this
+  formulation is meant for moderate rotations (about 1 % error in the response at 7°, 10 % at 26°);
+  see the corotational frame below for large rotations.
+- **Corotational frame** (`corotational = true`, the default since 0.4.0): the element above is
+  evaluated on deformational displacements measured in a frame that follows the element
+  (`src/corotational.jl`, the element-independent corotational formulation of Nour-Omid & Rankin
+  1991 and Felippa & Haugen 2005). The frame normal is the one of `calculation_rotation_matrix`
+  built on the current node positions, and the in-plane axes are aligned with the polar
+  decomposition of the element's in-plane deformation gradient at the centroid (the "best fit"
+  frame: the deformational displacements carry no mean rotation, so a pure stretch does not rotate
+  the frame relative to the material). The deformational translations are the current local
+  positions minus the initial ones, and the deformational rotation of a node is `log(Tᵀ Rₐ T0)`. The nodal
+  rotation dofs are rotation vectors (`Rₐ = exp(skew(θₐ))`), updated additively by the solver, so
+  rotations of any size are handled as long as no nodal rotation vector reaches 2π. The internal
+  force is projected (`Pᵀ f̄`, which makes it exactly self-equilibrated) and the tangent is the
+  consistent one of the projected force: material part `Pᵀ K̄ P`, projector and rotational
+  geometric terms, and the rotation-vector maps `H(θ)` with their derivatives. The one usual
+  approximation, dropping the term that multiplies the resultant moment of the core force about
+  the centroid, is second order in the deformation of a flat element (first order for a warped
+  element), so Newton keeps its quadratic convergence. A cantilever strip with 20 elements rolled
+  into a semicircle by an end moment is within 2 % of the exact arc (0.13 % with 40 elements), and
+  the tip deflection, shortening and rotation of the elastica under a tip load `PL²/EI = 1, 2, 5`
+  are within 0.03–0.3 % of Mattiasson's values (10 %, 33 % and 54 % errors without the frame).
+  `corotational = false` gives the total Lagrangian element of 0.3.x.
+- **Model and solver**: `PlasticShellModel(dh, section; Cs, drilling, drilling_gamma, corotational)` stores the
   element data and plastic history, `assemble_internal!(K, f, model, u)` assembles the tangent and
   internal force, `commit!` / `restore!` accept or discard the state of a step, `element_results`
   returns membrane forces, moments, equivalent plastic strain and layer stresses, and
@@ -297,6 +319,7 @@ for the scripts, all cases (imperfection series, Fig. 7.2 boundary conditions, s
 | [Tensors.jl](https://github.com/Ferrite-FEM/Tensors.jl) | Coordinate vectors and tensor operations |
 | LinearAlgebra | Matrix operations (standard library) |
 | SparseArrays | Artificial damping diagonal in the nonlinear solver (standard library) |
-| [StaticArrays.jl](https://github.com/JuliaArrays/StaticArrays.jl) | Small fixed-size vectors and matrices in the plasticity routines |
+| [StaticArrays.jl](https://github.com/JuliaArrays/StaticArrays.jl) | Small fixed-size vectors and matrices in the plasticity and corotational routines |
+| [ForwardDiff.jl](https://github.com/JuliaDiff/ForwardDiff.jl) | Spin gradient of the corotational frame and derivatives of the rotation-vector maps (already a dependency of Tensors) |
 
 ---

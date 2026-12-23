@@ -14,6 +14,7 @@ module QuadShellFiniteElement
 # arbitrarily oriented (folded, warped) shell meshes managed by Ferrite.jl.
 
 using Ferrite, LinearAlgebra, SparseArrays, Tensors, StaticArrays
+import ForwardDiff
 
 export IP4, IP6
 export IsotropicHardening, J2PlaneStress, ShellSection, PlasticShellModel
@@ -756,6 +757,7 @@ function rotation_matrix_for_element_stiffness_no_drilling(T3)
 end
 
 include("plasticity.jl")
+include("corotational.jl")
 include("nonlinear.jl")
 include("solver.jl")
 

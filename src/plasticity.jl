@@ -59,7 +59,7 @@ function yield_stress(h::IsotropicHardening, ε̄p)
     εp = h.εp; σ = h.σ
     n = length(εp)
     (n == 1 || ε̄p >= εp[end]) && return σ[end], 0.0
-    i = max(searchsortedlast(εp, ε̄p), 1)
+    i = clamp(searchsortedlast(εp, ε̄p), 1, n - 1)     # a NaN strain gives a NaN stress, not an error
     H = (σ[i+1] - σ[i]) / (εp[i+1] - εp[i])
     return σ[i] + H * (ε̄p - εp[i]), H
 end

@@ -24,9 +24,17 @@
 # Element dof order in the local frame: [u v w θx θy θz] per node (24 dofs); internal dofs
 # [u v w θx θy] for N5 then N6 (10 dofs). The uncondensed working vector has 30 dofs:
 # [u v w θx θy] for each of the six functions.
+#
+# With `corotational = true` (the default) the element is evaluated on deformational
+# displacements in a frame that follows the element (corotational.jl), which makes it valid for
+# arbitrarily large rotations; the formulation above then only has to cover the moderate
+# rotations that remain inside one element.
 # --------------------------------------------------------------------------------------------
 
 const NQ_INTERNAL = 10
+# the element frame of `calculation_rotation_matrix`: a = P23 − P41, b = P34 − P12 (corotational.jl)
+const FRAME_A = (-0.5, 0.5, 0.5, -0.5)
+const FRAME_B = (-0.5, -0.5, 0.5, 0.5)
 
 """
     QuadShellElementData
@@ -39,6 +47,7 @@ and the stored linearization used to update them (with committed copies for step
 mutable struct QuadShellElementData
     T::Matrix{Float64}                 # 3×3 local frame
     Te::Matrix{Float64}                # 24×24 block rotation
+    cr::CorotationalReference          # initial frame, local positions and centroid gradients
     dNdx::Matrix{Vec{2,Float64}}       # 6 × nq gradients of the 4 + 2 functions
     dV::Vector{Float64}                # nq
     ks::Matrix{Float64}                # 30×30 relaxed transverse shear (uncondensed)
@@ -76,14 +85,16 @@ struct QuadWorkspace
     tmp24::Matrix{Float64}
     fe_f::Vector{Float64}
     ke_f::Matrix{Float64}
+    cw::CorotationalWorkspace
 end
 
 QuadWorkspace() = QuadWorkspace(zeros(30), zeros(30), zeros(30, 30), zeros(3, 30), zeros(3, 30), zeros(3, 30),
                                 zeros(3, 3), zeros(3), zeros(24), zeros(24, 24), zeros(24), zeros(24), zeros(24),
-                                zeros(24, 24), zeros(24, 24), zeros(24), zeros(24, 24))
+                                zeros(24, 24), zeros(24, 24), zeros(24), zeros(24, 24),
+                                CorotationalWorkspace(4, FRAME_A, FRAME_B))
 
 """
-    PlasticShellModel(dh, section::ShellSection; Cs, drilling, drilling_gamma, qr_b)
+    PlasticShellModel(dh, section::ShellSection; Cs, drilling, drilling_gamma, qr_b, corotational = true)
 
 Geometrically nonlinear elastic–plastic shell model on the mesh of the DofHandler `dh` (fields
 `:u` and `:θ` on `Quadrilateral` cells with 3D node coordinates; an initial imperfection is simply
@@ -93,6 +104,12 @@ layers. `Cs`, `drilling` and `drilling_gamma` have the same meaning as in
 the membrane, bending and transverse shear terms. Use [`assemble_internal!`](@ref) for the
 internal force vector and tangent stiffness, [`solve_nonlinear`](@ref) to run an incremental
 analysis, and [`element_results`](@ref) for stresses.
+
+With `corotational = true` the element is evaluated in a frame that follows it and the nodal
+rotation dofs are rotation vectors (see corotational.jl): rotations of any size are handled, as
+long as no nodal rotation vector reaches 2π. With `corotational = false` the element is the total
+Lagrangian formulation in the initial element frame, which is accurate for moderate rotations
+(about 1 % error in the response at 7°, 10 % at 26°).
 """
 struct PlasticShellModel
     dh::DofHandler
@@ -103,11 +120,12 @@ struct PlasticShellModel
     drilling_gamma::Float64
     nq::Int
     ws::QuadWorkspace
+    corotational::Bool
 end
 
 function PlasticShellModel(dh::DofHandler, section::ShellSection; Cs = DEFAULT_SHEAR_RELAXATION,
                            drilling = DEFAULT_DRILLING, drilling_gamma = DEFAULT_DRILLING_GAMMA,
-                           qr_b = QuadratureRule{RefQuadrilateral}(3))
+                           qr_b = QuadratureRule{RefQuadrilateral}(3), corotational::Bool = true)
     E = section.mat.E; ν = section.mat.ν; t = section.t
     ip4 = IP4(); ip6 = IP6()
     cv_m = CellValues(QuadratureRule{RefQuadrilateral}(2), ip6, ip4)
@@ -138,11 +156,30 @@ function PlasticShellModel(dh::DofHandler, section::ShellSection; Cs = DEFAULT_S
 
         Te = rotation_matrix_for_element_stiffness_drilling(T)
         states = [LayerState() for _ in 1:nl, _ in 1:nq]
-        elements[cellid(cell)] = QuadShellElementData(T, Te, dNdx, dV, ks, kd, states, copy(states),
+        cr = CorotationalReference(_cell_positions(cell), FRAME_A, FRAME_B)
+        elements[cellid(cell)] = QuadShellElementData(T, Te, cr, dNdx, dV, ks, kd, states, copy(states),
                                                       zeros(10), zeros(24), zeros(10), zeros(10, 24), zeros(10, 10),
                                                       zeros(10), zeros(24), zeros(10), zeros(10, 24), zeros(10, 10))
     end
-    return PlasticShellModel(dh, section, elements, Cs, drilling, drilling_gamma, nq, QuadWorkspace())
+    return PlasticShellModel(dh, section, elements, Cs, drilling, drilling_gamma, nq, QuadWorkspace(), corotational)
+end
+
+# global node positions of a cell as static vectors
+function _cell_positions(cell)
+    x = getcoordinates(cell)
+    return ntuple(a -> Vec3(x[a].data), 4)
+end
+
+# local (deformational) displacements of the element for the global nodal values ug (nodal block order)
+function local_displacements!(ul, model::PlasticShellModel, el::QuadShellElementData, cell, ug; tangent::Bool = true)
+    if model.corotational
+        cw = model.ws.cw
+        corotational_kinematics!(cw, el.cr, _cell_positions(cell), ug; tangent)
+        copyto!(ul, cw.d)
+    else
+        mul!(ul, el.Te', ug)
+    end
+    return ul
 end
 
 """
@@ -288,11 +325,15 @@ function assemble_internal!(K, f, model::PlasticShellModel, u::AbstractVector)
         @inbounds for k in 1:24
             ug[FIELD_ORDER_24[k]] = u[cd[k]]      # Ferrite field order → nodal block order
         end
-        mul!(ul, el.Te', ug)
+        local_displacements!(ul, model, el, cell, ug)
         quad_internal_force!(fe, ke, el, model.section, ws, ul)
-        mul!(fg, el.Te, fe)
-        mul!(tmp, ke, el.Te')
-        mul!(kg, el.Te, tmp)
+        if model.corotational
+            corotational_transform!(fg, kg, fe, ke, ws.cw)
+        else
+            mul!(fg, el.Te, fe)
+            mul!(tmp, ke, el.Te')
+            mul!(kg, el.Te, tmp)
+        end
         @inbounds for j in 1:24
             fe_f[j] = fg[FIELD_ORDER_24[j]]
             for i in 1:24
@@ -340,9 +381,9 @@ end
 Section results at the quadrature points of every element for the solution `u`: a vector over
 cells of vectors over quadrature points of named tuples `(x, N, M, εm, κ, ε̄p, σ_layers)` with the
 global coordinates of the point, the membrane forces and moments (force/length, moment/length) in
-the element local frame, the section strains, the maximum equivalent plastic strain over the
-layers and the layer stresses (ordered as `model.section.z`). Uses the committed bubble dofs and
-layer states; nothing is modified.
+the element local frame (the current, rotated frame of a corotational model), the section strains,
+the maximum equivalent plastic strain over the layers and the layer stresses (ordered as
+`model.section.z`). Uses the committed bubble dofs and layer states; nothing is modified.
 """
 function element_results(model::PlasticShellModel, u::AbstractVector)
     sec = model.section
@@ -357,7 +398,7 @@ function element_results(model::PlasticShellModel, u::AbstractVector)
         for k in 1:24
             ug[FIELD_ORDER_24[k]] = u[cd[k]]
         end
-        mul!(d, el.Te', ug)
+        local_displacements!(d, model, el, cell, ug; tangent = false)
         for k in 1:20
             U[k] = d[MAP_20_TO_24[k]]
         end

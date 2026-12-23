@@ -240,3 +240,4 @@ t = 0.0346 * 25.4     # mm (33 mil), b/t ≈ 105
 end
 
 include("plasticity_tests.jl")
+include("corotational_tests.jl")
